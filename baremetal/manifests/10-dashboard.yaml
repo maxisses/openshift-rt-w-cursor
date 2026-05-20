@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rt-dashboard
+  namespace: rt-bench
+  labels:
+    app: rt-dashboard
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rt-dashboard
+  template:
+    metadata:
+      labels:
+        app: rt-dashboard
+    spec:
+      serviceAccountName: rt-dashboard
+      containers:
+        - name: dashboard
+          image: image-registry.openshift-image-registry.svc:5000/rt-bench/rt-dashboard:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: BENCH_NAMESPACE
+              value: rt-bench
+            - name: BASELINE_POD
+              value: rt-sim-baseline
+            - name: TUNED_POD
+              value: rt-sim-tuned
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rt-dashboard
+  namespace: rt-bench
+spec:
+  selector:
+    app: rt-dashboard
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: rt-dashboard
+  namespace: rt-bench
+spec:
+  to:
+    kind: Service
+    name: rt-dashboard
+  port:
+    targetPort: 8080
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

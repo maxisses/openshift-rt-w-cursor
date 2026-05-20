@@ -1,0 +1,11 @@
+FROM registry.access.redhat.com/ubi9/ubi-minimal:latest AS build
+
+RUN microdnf install -y gcc glibc-devel && microdnf clean all
+COPY rt_sim.c /tmp/rt_sim.c
+RUN gcc -O2 -Wall -lm -lrt -o /tmp/rt_sim /tmp/rt_sim.c
+
+FROM registry.access.redhat.com/ubi9/ubi-minimal:latest
+COPY --from=build /tmp/rt_sim /usr/local/bin/rt_sim
+USER 1001
+ENTRYPOINT ["rt_sim"]
+CMD ["--iterations", "600", "--period-ms", "50"]

@@ -1,0 +1,29 @@
+apiVersion: tuned.openshift.io/v1
+kind: Tuned
+metadata:
+  name: performance-patch
+  namespace: openshift-cluster-node-tuning-operator
+spec:
+  profile:
+    - name: performance-patch
+      data: |
+        [main]
+        summary=Additional sysctl tuning for low-latency workloads
+        include=openshift-node-performance-rt-latency-sensitive
+
+        [sysctl]
+        kernel.sched_min_granularity_ns=10000000
+        kernel.sched_wakeup_granularity_ns=15000000
+        vm.stat_interval=10
+        vm.dirty_ratio=10
+        kernel.timer_migration=0
+        kernel.numa_balancing=0
+        net.core.busy_read=50
+        net.core.busy_poll=50
+        net.ipv4.tcp_fastopen=3
+
+  recommend:
+    - machineConfigLabels:
+        machineconfiguration.openshift.io/role: worker-cnf
+      priority: 19
+      profile: performance-patch

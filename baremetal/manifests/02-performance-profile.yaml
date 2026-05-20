@@ -1,0 +1,47 @@
+apiVersion: performance.openshift.io/v2
+kind: PerformanceProfile
+metadata:
+  name: rt-latency-sensitive
+spec:
+  # Adapt the CPU split to your hardware.
+  # Use `lscpu` to identify NUMA boundaries and sibling threads.
+  #   reserved : OS, kubelet, CRI-O, infra pods
+  #   isolated : latency-sensitive workload pods
+  cpu:
+    reserved: "0-3"
+    isolated: "4-31"
+
+  hugepages:
+    defaultHugepagesSize: 1G
+    pages:
+      - size: 1G
+        count: 4
+        node: 0
+
+  realTimeKernel:
+    enabled: true
+
+  numa:
+    topologyPolicy: restricted
+
+  machineConfigPoolSelector:
+    machineconfiguration.openshift.io/role: worker-cnf
+
+  nodeSelector:
+    node-role.kubernetes.io/worker-cnf: ""
+
+  workloadHints:
+    realTime: true
+    highPowerConsumption: true
+    perPodPowerManagement: false
+
+  additionalKernelArgs:
+    - nmi_watchdog=0
+    - audit=0
+    - mce=off
+    - processor.max_cstate=1
+    - idle=poll
+    - intel_idle.max_cstate=0
+    - rcupdate.rcu_normal_after_boot=0
+    - tsc=reliable
+    - nosoftlockup

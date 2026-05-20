@@ -1,0 +1,22 @@
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: rt-dashboard
+  namespace: rt-bench
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: rt-dashboard
+  namespace: rt-bench
+spec:
+  source:
+    type: Binary
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Containerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: rt-dashboard:latest

@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RT Latency Benchmark Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--border:#dde1e6;--accent:#e00;--green:#198038;--blue:#0043ce;--fg:#161616;--muted:#6f6f6f;--radius:8px;--shadow:0 1px 3px rgba(0,0,0,.08)}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Red Hat Text","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--fg);padding:1.5rem 1.5rem 3rem}
+.wrap{max-width:1200px;margin:0 auto}
+h1{font-size:1.5rem;margin-bottom:.15rem}
+h2{font-size:1.1rem;margin-bottom:.5rem}
+.sub{color:var(--muted);font-size:.9rem;margin-bottom:1.5rem}
+.section{margin-bottom:1.75rem}
+
+/* Architecture diagram */
+.arch-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:1.25rem;box-shadow:var(--shadow);overflow-x:auto}
+.arch-card h2{margin-bottom:.75rem}
+#arch-svg{width:100%;min-height:340px}
+#arch-loading{text-align:center;color:var(--muted);padding:2rem;font-size:.9rem}
+
+/* Controls */
+.controls{display:flex;gap:.75rem;align-items:flex-end;flex-wrap:wrap}
+.field{display:flex;flex-direction:column;gap:.2rem}
+.field label{font-size:.72rem;font-weight:600;text-transform:uppercase;letter-spacing:.03em;color:var(--muted)}
+.field input{padding:.4rem .6rem;border:1px solid var(--border);border-radius:4px;font-size:.9rem;width:90px}
+button{padding:.5rem 1.2rem;border:none;border-radius:4px;font-size:.9rem;font-weight:600;cursor:pointer;transition:opacity .15s}
+button:hover{opacity:.85}
+.btn-baseline{background:var(--blue);color:#fff}
+.btn-tuned{background:var(--green);color:#fff}
+.btn-disabled{opacity:.5;cursor:not-allowed}
+.status{font-size:.85rem;color:var(--muted);margin-left:.5rem;align-self:center}
+
+/* KPIs */
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:.75rem}
+.kpi{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:.65rem .9rem;text-align:center;box-shadow:var(--shadow)}
+.kpi .val{font-size:1.35rem;font-weight:700}
+.kpi .lbl{font-size:.72rem;color:var(--muted);margin-top:.05rem}
+.kpi.baseline .val{color:var(--blue)}
+.kpi.tuned .val{color:var(--green)}
+
+/* Charts */
+.chart-grid{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+@media(max-width:800px){.chart-grid{grid-template-columns:1fr}}
+.chart-box{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:1rem;box-shadow:var(--shadow)}
+.chart-box h3{font-size:.9rem;margin-bottom:.4rem}
+canvas{width:100%!important;max-height:300px}
+
+/* Comparison */
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;font-size:.85rem}
+th,td{padding:.45rem .7rem;text-align:left;border-bottom:1px solid var(--border)}
+th{background:#f1f3f5;font-weight:600;text-transform:uppercase;font-size:.72rem;letter-spacing:.03em}
+tr:last-child td{border-bottom:none}
+.tag{display:inline-block;padding:.1rem .4rem;border-radius:999px;font-size:.68rem;font-weight:600}
+.tag-baseline{background:#d0e2ff;color:var(--blue)}
+.tag-tuned{background:#defbe6;color:var(--green)}
+.empty{text-align:center;color:var(--muted);padding:1.5rem;font-size:.9rem}
+
+/* Tooltips */
+.tip{position:relative;cursor:help;border-bottom:1px dashed var(--muted)}
+.tip::after{content:attr(data-tip);position:absolute;bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);background:var(--fg);color:#fff;font-size:.75rem;font-weight:400;line-height:1.35;padding:.45rem .65rem;border-radius:6px;white-space:normal;width:max-content;max-width:320px;pointer-events:none;opacity:0;transition:opacity .15s;z-index:100;text-transform:none;letter-spacing:0}
+.tip:hover::after{opacity:1}
+
+/* Glossary */
+.glossary{columns:2;column-gap:1.5rem;font-size:.82rem;line-height:1.55}
+@media(max-width:700px){.glossary{columns:1}}
+.glossary dt{font-weight:700;margin-top:.5rem}
+.glossary dd{color:var(--muted);margin-bottom:.2rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>RT Latency Benchmark Dashboard</h1>
+  <p class="sub">Control-loop <span class="tip" data-tip="Jitter is the variation in wake-up timing between consecutive iterations of the control loop. Lower jitter means more deterministic behavior.">jitter</span> &amp; <span class="tip" data-tip="Latency here is the time delta between the intended wake-up instant and the actual wake-up, measured in microseconds per iteration.">latency</span> measurement on OpenShift with <span class="tip" data-tip="The PREEMPT_RT patched Linux kernel enables fully preemptible scheduling, allowing the OS to interrupt almost any code path to service high-priority real-time tasks with minimal delay.">RT kernel</span></p>
+
+  <!-- ============== ARCHITECTURE DIAGRAM ============== -->
+  <div class="section">
+    <div class="arch-card">
+      <h2>Live Cluster Architecture</h2>
+      <div id="arch-loading">Loading topology from cluster...</div>
+      <svg id="arch-svg" viewBox="0 0 980 380" xmlns="http://www.w3.org/2000/svg" style="display:none">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="8" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#697077"/></marker>
+          <filter id="ds"><feDropShadow dx="0" dy="1" stdDeviation="2" flood-opacity=".08"/></filter>
+        </defs>
+        <!-- background nodes -->
+        <rect id="node0-bg" x="10" y="60" width="470" height="310" rx="10" fill="#edf5ff" stroke="#a6c8ff" stroke-width="1.5" filter="url(#ds)"/>
+        <rect id="node1-bg" x="500" y="60" width="470" height="310" rx="10" fill="#edf5ff" stroke="#a6c8ff" stroke-width="1.5" filter="url(#ds)"/>
+        <!-- node labels -->
+        <text id="node0-label" x="245" y="82" text-anchor="middle" font-size="11" font-weight="700" fill="#0043ce"></text>
+        <text id="node0-meta"  x="245" y="96" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="node1-label" x="735" y="82" text-anchor="middle" font-size="11" font-weight="700" fill="#0043ce"></text>
+        <text id="node1-meta"  x="735" y="96" text-anchor="middle" font-size="9" fill="#697077"></text>
+
+        <!-- pod boxes — will be populated dynamically -->
+        <!-- Node 0 pod slots -->
+        <rect id="pod-n0-0" x="30" y="110" width="200" height="120" rx="6" fill="#fff" stroke="#dde1e6" stroke-width="1"/>
+        <rect id="pod-n0-1" x="260" y="110" width="200" height="120" rx="6" fill="#fff" stroke="#dde1e6" stroke-width="1"/>
+        <!-- Node 1 pod slots -->
+        <rect id="pod-n1-0" x="520" y="110" width="430" height="120" rx="6" fill="#fff" stroke="#dde1e6" stroke-width="1"/>
+
+        <!-- pod labels (filled by JS) -->
+        <text id="pod-n0-0-title" x="130" y="130" text-anchor="middle" font-size="11" font-weight="700" fill="var(--fg)"></text>
+        <text id="pod-n0-0-l1" x="130" y="146" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n0-0-l2" x="130" y="160" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n0-0-l3" x="130" y="174" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n0-0-l4" x="130" y="188" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n0-0-l5" x="130" y="202" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n0-0-l6" x="130" y="216" text-anchor="middle" font-size="9" fill="#697077"></text>
+
+        <text id="pod-n0-1-title" x="360" y="130" text-anchor="middle" font-size="11" font-weight="700" fill="var(--fg)"></text>
+        <text id="pod-n0-1-l1" x="360" y="146" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n0-1-l2" x="360" y="160" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n0-1-l3" x="360" y="174" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n0-1-l4" x="360" y="188" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n0-1-l5" x="360" y="202" text-anchor="middle" font-size="9" fill="#697077"></text>
+
+        <text id="pod-n1-0-title" x="735" y="130" text-anchor="middle" font-size="11" font-weight="700" fill="var(--fg)"></text>
+        <text id="pod-n1-0-l1" x="735" y="146" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n1-0-l2" x="735" y="160" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n1-0-l3" x="735" y="174" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n1-0-l4" x="735" y="188" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n1-0-l5" x="735" y="202" text-anchor="middle" font-size="9" fill="#697077"></text>
+        <text id="pod-n1-0-l6" x="735" y="216" text-anchor="middle" font-size="9" fill="#697077"></text>
+
+        <!-- Dashboard pod -->
+        <rect id="dash-bg" x="30" y="250" width="200" height="100" rx="6" fill="#fff3cd" stroke="#e5a000" stroke-width="1"/>
+        <text id="dash-title" x="130" y="270" text-anchor="middle" font-size="11" font-weight="700" fill="#6e4b00"></text>
+        <text id="dash-l1" x="130" y="286" text-anchor="middle" font-size="9" fill="#6e4b00"></text>
+        <text id="dash-l2" x="130" y="300" text-anchor="middle" font-size="9" fill="#6e4b00"></text>
+        <text id="dash-l3" x="130" y="314" text-anchor="middle" font-size="9" fill="#6e4b00"></text>
+        <text id="dash-l4" x="130" y="328" text-anchor="middle" font-size="9" fill="#6e4b00"></text>
+
+        <!-- Arrows: dashboard -> baseline -->
+        <line x1="230" y1="290" x2="260" y2="200" stroke="#697077" stroke-width="1.2" marker-end="url(#arrow)" stroke-dasharray="5,3"/>
+        <text x="256" y="240" font-size="8" fill="#697077" transform="rotate(-30,256,240)">oc exec</text>
+        <!-- Arrows: dashboard -> tuned (across nodes) -->
+        <line x1="230" y1="310" x2="520" y2="200" stroke="#697077" stroke-width="1.2" marker-end="url(#arrow)" stroke-dasharray="5,3"/>
+        <text x="380" y="248" font-size="8" fill="#697077" transform="rotate(-16,380,248)">oc exec</text>
+
+        <!-- User arrow -->
+        <text x="490" y="30" text-anchor="middle" font-size="10" fill="#697077">User / Browser</text>
+        <line x1="490" y1="36" x2="130" y2="250" stroke="#e5a000" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="4,3"/>
+        <text x="300" y="135" font-size="8" fill="#e5a000" transform="rotate(-20,300,135)">HTTPS (Route)</text>
+
+        <!-- Legend -->
+        <rect x="520" y="260" width="12" height="12" rx="2" fill="#fff" stroke="#dde1e6"/>
+        <text x="538" y="271" font-size="9" fill="#697077">Simulator pod</text>
+        <rect x="520" y="280" width="12" height="12" rx="2" fill="#fff3cd" stroke="#e5a000"/>
+        <text x="538" y="291" font-size="9" fill="#697077">Dashboard pod (Flask + oc CLI)</text>
+        <rect x="520" y="300" width="12" height="12" rx="2" fill="#edf5ff" stroke="#a6c8ff"/>
+        <text x="538" y="311" font-size="9" fill="#697077">Worker node (RT kernel)</text>
+        <line x1="520" y1="326" x2="532" y2="326" stroke="#697077" stroke-width="1.2" stroke-dasharray="5,3" marker-end="url(#arrow)"/>
+        <text x="538" y="330" font-size="9" fill="#697077">oc exec benchmark trigger</text>
+
+        <!-- Tool label -->
+        <text id="tool-label" x="490" y="375" text-anchor="middle" font-size="9" fill="#697077"></text>
+      </svg>
+    </div>
+  </div>
+
+  <!-- ============== CONTROLS ============== -->
+  <div class="section">
+    <div class="controls">
+      <div class="field">
+        <label><span class="tip" data-tip="Number of control-loop cycles to run. Each cycle sleeps for the configured period and then measures how late it woke up. More iterations = better statistical significance.">Iterations</span></label>
+        <input id="iterations" type="number" value="200" min="10" max="6000">
+      </div>
+      <div class="field">
+        <label><span class="tip" data-tip="The target sleep duration per cycle in milliseconds. A 50ms period simulates a 20 Hz control loop (typical for industrial controllers like the PPC).">Period (ms)</span></label>
+        <input id="period" type="number" value="50" min="1" max="1000">
+      </div>
+      <button class="btn-baseline" onclick="runBench('baseline')">Run <span class="tip" data-tip="Baseline: a standard Kubernetes pod with Guaranteed QoS but no RT-specific tuning. Uses the default CRI-O runtime handler, no CPU isolation, no IRQ affinity, and no hugepages.">Baseline</span></button>
+      <button class="btn-tuned" onclick="runBench('tuned')">Run <span class="tip" data-tip="Tuned: a pod using the performance-rt-latency-sensitive RuntimeClass with CRI-O annotations that disable CPU load balancing, disable CPU quota throttling, and disable IRQ balancing on the isolated cores. Also mounts hugepages.">Tuned</span></button>
+      <span id="status" class="status"></span>
+    </div>
+  </div>
+
+  <!-- ============== KPIs ============== -->
+  <div id="kpi-section" class="section cards" style="display:none"></div>
+
+  <!-- ============== CHARTS ============== -->
+  <div class="section chart-grid">
+    <div class="chart-box" id="latency-section" style="display:none">
+      <h3><span class="tip" data-tip="Shows the wake-up latency (overshoot in microseconds beyond the target sleep time) for each iteration in chronological order. Spikes indicate scheduling delays or OS interference.">Latency Time-Series</span> (&micro;s per iteration)</h3>
+      <canvas id="latencyChart"></canvas>
+    </div>
+    <div class="chart-box" id="jitter-section" style="display:none">
+      <h3><span class="tip" data-tip="Shows the same latency samples sorted from lowest to highest. The steepness of the tail reveals how many outliers exist and how extreme they are. A flat curve = low jitter.">Jitter Distribution</span> (sorted samples, &micro;s)</h3>
+      <canvas id="jitterChart"></canvas>
+    </div>
+  </div>
+
+  <!-- ============== COMPARISON ============== -->
+  <div id="compare-section" class="section" style="display:none">
+    <div class="chart-box">
+      <h3><span class="tip" data-tip="Side-by-side comparison of the most recent baseline and tuned runs. Positive improvement % means the tuned pod performed better (lower latency/jitter).">Baseline vs Tuned</span> Comparison</h3>
+      <table id="compare-table">
+        <thead><tr>
+          <th>Metric</th>
+          <th><span class="tip" data-tip="Standard Kubernetes pod. Guaranteed QoS but default scheduler, shared IRQs, CFS bandwidth throttling, no hugepages.">Baseline</span></th>
+          <th><span class="tip" data-tip="Pod using RuntimeClass performance-rt-latency-sensitive. CPU isolation via CRI-O annotations, IRQ balancing disabled on isolated cores, CFS quota disabled, hugepages mounted.">Tuned</span></th>
+          <th>Improvement</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ============== HISTORY ============== -->
+  <div class="section">
+    <h2>Run History</h2>
+    <table id="history">
+      <thead><tr>
+        <th>#</th><th>Profile</th><th>Time</th>
+        <th><span class="tip" data-tip="Arithmetic mean of all wake-up latency samples in this run, in microseconds.">Avg (&micro;s)</span></th>
+        <th><span class="tip" data-tip="99th percentile: 99% of all iterations completed within this latency. This is a key SLA metric for real-time workloads.">p99 (&micro;s)</span></th>
+        <th><span class="tip" data-tip="The single worst-case wake-up latency observed in this run. Important for hard real-time guarantees.">Max (&micro;s)</span></th>
+        <th><span class="tip" data-tip="Standard deviation of wake-up latency across all iterations. This is the jitter metric — lower means more consistent/deterministic timing.">Jitter (&micro;s)</span></th>
+      </tr></thead>
+      <tbody id="history-body">
+        <tr><td colspan="7" class="empty">No runs yet. Click a button above to start.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- ============== GLOSSARY ============== -->
+  <div class="section">
+    <div class="arch-card">
+      <h2>Glossary</h2>
+      <dl class="glossary">
+        <dt>RT Kernel (PREEMPT_RT)</dt>
+        <dd>A Linux kernel patched with PREEMPT_RT. Makes nearly all kernel code paths preemptible, allowing high-priority real-time tasks to interrupt almost any operation. Reduces worst-case scheduling latency from milliseconds to microseconds.</dd>
+
+        <dt>Jitter</dt>
+        <dd>The variation in timing between consecutive control-loop iterations. Measured as standard deviation of the wake-up overshoot. Low jitter is critical for deterministic systems like power plant controllers.</dd>
+
+        <dt>Latency (wake-up overshoot)</dt>
+        <dd>The time delta between when a thread <em>should</em> have woken up (target time) and when it <em>actually</em> did, measured via <code>clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)</code>. Reported in microseconds.</dd>
+
+        <dt>Tuned Pod</dt>
+        <dd>A pod configured with full RT optimizations: uses the <code>performance-rt-latency-sensitive</code> RuntimeClass (auto-created by the Node Tuning Operator from the PerformanceProfile), CRI-O annotations to disable CPU load balancing, CPU quota, and IRQ balancing, plus hugepage memory.</dd>
+
+        <dt>Baseline Pod</dt>
+        <dd>A standard Kubernetes pod with Guaranteed QoS (equal requests and limits) but no RT-specific tuning. Serves as the control group to measure how much the tuning stack improves latency.</dd>
+
+        <dt>RuntimeClass</dt>
+        <dd>A Kubernetes resource that selects a CRI-O runtime handler. The Node Tuning Operator automatically creates <code>performance-&lt;profile-name&gt;</code> when a PerformanceProfile is applied. The handler configures CRI-O to apply CPU pinning and annotation-driven tuning.</dd>
+
+        <dt>PerformanceProfile</dt>
+        <dd>An OpenShift Custom Resource that defines node-level tuning: which CPUs are reserved for the OS vs. isolated for workloads, hugepage allocation, RT kernel enablement, NUMA topology policy, and kernel boot arguments.</dd>
+
+        <dt>CPU Isolation</dt>
+        <dd>Removing CPUs from the kernel's general scheduler and IRQ balancer so that only explicitly pinned workloads run on them. Eliminates interference from OS housekeeping tasks.</dd>
+
+        <dt>Hugepages</dt>
+        <dd>Pre-allocated large memory pages (2 MiB or 1 GiB) that bypass the standard 4 KiB page table. Reduces TLB misses and eliminates page fault jitter for memory-intensive workloads.</dd>
+
+        <dt>CRI-O Annotations</dt>
+        <dd>Pod-level annotations like <code>cpu-load-balancing.crio.io</code>, <code>cpu-quota.crio.io</code>, and <code>irq-load-balancing.crio.io</code> that instruct CRI-O to apply per-container tuning at runtime — e.g. disabling the Linux CFS bandwidth throttler or pinning IRQs away from isolated cores.</dd>
+
+        <dt>Guaranteed QoS</dt>
+        <dd>A Kubernetes QoS class assigned when a pod's requests equal its limits for all resources. Required for CPU pinning and static CPU manager policy in OpenShift.</dd>
+
+        <dt>p99 / p99.9</dt>
+        <dd>Percentile metrics. p99 means 99% of all samples were at or below this value. p99.9 means only 1 in 1000 iterations exceeded this threshold. Used to characterize tail latency.</dd>
+
+        <dt>Node Tuning Operator</dt>
+        <dd>The OpenShift operator that reconciles PerformanceProfile CRs. It generates MachineConfigs for RT kernel installation, kernel boot args, CPU isolation, and creates the corresponding RuntimeClass and Tuned resources.</dd>
+
+        <dt>clock_nanosleep</dt>
+        <dd>POSIX API used with <code>TIMER_ABSTIME</code> to sleep until an absolute point in time. Combined with <code>CLOCK_MONOTONIC</code>, this is the most accurate way to implement a fixed-period loop without cumulative drift.</dd>
+      </dl>
+    </div>
+  </div>
+</div>
+
+<script>
+let latencyChart = null, jitterChart = null;
+let lastBaseline = null, lastTuned = null;
+
+/* ── Architecture diagram ── */
+(async function loadTopology() {
+  try {
+    const resp = await fetch('/api/topology');
+    const t = await resp.json();
+    const svg = document.getElementById('arch-svg');
+    document.getElementById('arch-loading').style.display = 'none';
+    svg.style.display = 'block';
+
+    const nodes = t.nodes.sort((a,b) => a.name.localeCompare(b.name));
+    const shortName = n => n.length > 28 ? n.slice(0,12)+'...'+n.slice(-12) : n;
+
+    if (nodes[0]) {
+      setText('node0-label', shortName(nodes[0].name));
+      setText('node0-meta', `${nodes[0].kernel}  |  ${nodes[0].cpu} vCPU  |  HP: ${nodes[0].hugepages_2mi}  |  ${nodes[0].ip}`);
+    }
+    if (nodes[1]) {
+      setText('node1-label', shortName(nodes[1].name));
+      setText('node1-meta', `${nodes[1].kernel}  |  ${nodes[1].cpu} vCPU  |  HP: ${nodes[1].hugepages_2mi}  |  ${nodes[1].ip}`);
+    }
+
+    const baseline = t.pods.find(p => p.profile === 'baseline');
+    const tuned    = t.pods.find(p => p.profile === 'tuned');
+    const dash     = t.pods.find(p => p.profile === 'dashboard');
+
+    /* Figure out which pod goes on which node side */
+    const n0name = nodes[0] ? nodes[0].name : '';
+
+    /* Baseline pod (node 0 slot 1 or adjusted) */
+    if (baseline) {
+      const onN0 = baseline.node === n0name;
+      const pfx = onN0 ? 'pod-n0-1' : 'pod-n1-0';
+      setText(pfx+'-title', baseline.name);
+      setText(pfx+'-l1', `Profile: baseline  |  QoS: ${baseline.qos}`);
+      setText(pfx+'-l2', `CPU: ${baseline.requests.cpu || '?'}  |  Mem: ${baseline.requests.memory || '?'}`);
+      setText(pfx+'-l3', `RuntimeClass: (default)`);
+      setText(pfx+'-l4', `IP: ${baseline.ip}  |  Node: ${shortName(baseline.node)}`);
+      if (onN0) {
+        /* baseline on node0, tuned must be on node1 */
+        fillTuned('pod-n1-0', tuned, nodes[1] ? nodes[1].name : '');
+      }
+    }
+
+    if (tuned) {
+      const onN0 = tuned.node === n0name;
+      const pfx = onN0 ? 'pod-n0-1' : 'pod-n1-0';
+      if (!baseline || baseline.node !== n0name || !onN0) {
+        setText(pfx+'-title', tuned.name);
+        setText(pfx+'-l1', `Profile: tuned  |  QoS: ${tuned.qos}`);
+        setText(pfx+'-l2', `CPU: ${tuned.requests.cpu || '?'}  |  Mem: ${tuned.requests.memory || '?'}  |  HP: ${tuned.requests['hugepages-2Mi'] || '?'}`);
+        setText(pfx+'-l3', `RuntimeClass: ${tuned.runtimeClass || '(default)'}`);
+        const annList = Object.entries(tuned.annotations).map(([k,v]) => k.replace('.crio.io','')+':'+v).join(', ');
+        setText(pfx+'-l4', annList ? `Annotations: ${annList}` : '');
+        setText(pfx+'-l5', `IP: ${tuned.ip}  |  Node: ${shortName(tuned.node)}`);
+      }
+    }
+
+    /* If both on same node, put baseline in slot 0, tuned in slot 1 */
+    if (baseline && tuned && baseline.node === tuned.node) {
+      fillSimple('pod-n0-0', baseline);
+      setText('pod-n0-1-title', tuned.name);
+      setText('pod-n0-1-l1', `Profile: tuned  |  QoS: ${tuned.qos}`);
+      setText('pod-n0-1-l2', `CPU: ${tuned.requests.cpu || '?'}  |  HP: ${tuned.requests['hugepages-2Mi'] || '?'}`);
+      setText('pod-n0-1-l3', `RuntimeClass: ${tuned.runtimeClass || ''}`);
+      const annList = Object.entries(tuned.annotations).map(([k,v]) => k.replace('.crio.io','')+':'+v).join(', ');
+      setText('pod-n0-1-l4', annList || '');
+      setText('pod-n0-1-l5', `IP: ${tuned.ip}`);
+    } else {
+      /* Different nodes: baseline in node0-slot0, tuned in node1-slot0 (or vice versa) */
+      const bOnN0 = baseline && baseline.node === n0name;
+      if (bOnN0 || (!baseline)) {
+        fillSimple('pod-n0-0', baseline);
+        fillTunedFull('pod-n1-0', tuned);
+      } else {
+        fillSimple('pod-n0-0', tuned ? null : baseline);
+        fillTunedFull('pod-n0-0', baseline ? null : tuned);
+      }
+      /* re-do for different-node layout */
+      if (baseline && tuned && baseline.node !== tuned.node) {
+        const bSlot = baseline.node === n0name ? 'pod-n0-0' : 'pod-n1-0';
+        const tSlot = tuned.node === n0name ? 'pod-n0-0' : 'pod-n1-0';
+        fillSimple(bSlot, baseline);
+        fillTunedFull(tSlot, tuned);
+        /* hide unused slot on node 0 */
+        if (bSlot === 'pod-n0-0') { clearSlot('pod-n0-1'); document.getElementById('pod-n0-1').style.display='none'; }
+        if (tSlot === 'pod-n0-0') { clearSlot('pod-n0-1'); document.getElementById('pod-n0-1').style.display='none'; }
+      }
+    }
+
+    /* Dashboard pod */
+    if (dash) {
+      setText('dash-title', dash.name);
+      setText('dash-l1', `Flask + oc CLI  |  QoS: ${dash.qos}`);
+      setText('dash-l2', `IP: ${dash.ip}  |  Node: ${shortName(dash.node)}`);
+      setText('dash-l3', `Route: ${t.route}`);
+      setText('dash-l4', `Triggers benchmarks via "oc exec" into sim pods`);
+    }
+
+    setText('tool-label', `Benchmark tool: ${t.benchmark_tool} — ${t.benchmark_desc}`);
+  } catch(e) {
+    document.getElementById('arch-loading').textContent = 'Failed to load topology: ' + e.message;
+  }
+})();
+
+function setText(id, val) { const el = document.getElementById(id); if (el) el.textContent = val || ''; }
+function clearSlot(pfx) { for (const s of ['-title','-l1','-l2','-l3','-l4','-l5','-l6']) setText(pfx+s,''); }
+function fillSimple(pfx, pod) {
+  if (!pod) return;
+  setText(pfx+'-title', pod.name);
+  setText(pfx+'-l1', `Profile: ${pod.profile}  |  QoS: ${pod.qos}`);
+  setText(pfx+'-l2', `CPU: ${pod.requests.cpu || '?'}  |  Mem: ${pod.requests.memory || '?'}`);
+  setText(pfx+'-l3', `RuntimeClass: ${pod.runtimeClass || '(default)'}`);
+  setText(pfx+'-l4', `IP: ${pod.ip}`);
+}
+function fillTuned(pfx, pod, nodeName) {
+  if (!pod) return;
+  setText(pfx+'-title', pod.name);
+  setText(pfx+'-l1', `Profile: tuned  |  QoS: ${pod.qos}`);
+  setText(pfx+'-l2', `CPU: ${pod.requests.cpu || '?'}  |  HP: ${pod.requests['hugepages-2Mi'] || '?'}`);
+  setText(pfx+'-l3', `RuntimeClass: ${pod.runtimeClass || ''}`);
+  const annList = Object.entries(pod.annotations).map(([k,v]) => k.replace('.crio.io','')+':'+v).join(', ');
+  setText(pfx+'-l4', annList || '');
+  setText(pfx+'-l5', `IP: ${pod.ip}`);
+}
+function fillTunedFull(pfx, pod) { fillTuned(pfx, pod, ''); }
+
+/* ── Benchmark run ── */
+async function runBench(profile) {
+  const iters = document.getElementById('iterations').value;
+  const period = document.getElementById('period').value;
+  const status = document.getElementById('status');
+  const btns = document.querySelectorAll('button');
+  btns.forEach(b => b.classList.add('btn-disabled'));
+  status.textContent = `Running ${profile}... (${iters} x ${period}ms ≈ ${(iters*period/1000).toFixed(0)}s)`;
+  try {
+    const resp = await fetch('/api/run', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({profile, iterations: +iters, period_ms: +period})
+    });
+    const run = await resp.json();
+    if (run.error) { status.textContent = 'Error: ' + run.error; return; }
+    if (profile === 'baseline') lastBaseline = run.results;
+    else lastTuned = run.results;
+    updateKPI(run.results, profile);
+    updateLatencyChart(run.results, profile);
+    updateJitterChart(run.results, profile);
+    updateHistory(run);
+    updateComparison();
+    status.textContent = `${profile} complete.`;
+  } catch (e) {
+    status.textContent = 'Error: ' + e.message;
+  } finally {
+    btns.forEach(b => b.classList.remove('btn-disabled'));
+  }
+}
+
+/* ── KPIs ── */
+function updateKPI(r, profile) {
+  const sec = document.getElementById('kpi-section');
+  sec.style.display = 'grid';
+  const cls = profile === 'baseline' ? 'baseline' : 'tuned';
+  sec.innerHTML = `
+    <div class="kpi ${cls}"><div class="val">${r.avg_us.toFixed(1)}</div><div class="lbl"><span class="tip" data-tip="Arithmetic mean of all wake-up latency samples.">Avg</span> (&micro;s)</div></div>
+    <div class="kpi ${cls}"><div class="val">${r.p50_us.toFixed(1)}</div><div class="lbl"><span class="tip" data-tip="Median latency. 50% of iterations were at or below this value.">p50</span> (&micro;s)</div></div>
+    <div class="kpi ${cls}"><div class="val">${r.p99_us.toFixed(1)}</div><div class="lbl"><span class="tip" data-tip="99th percentile. Only 1% of iterations exceeded this latency.">p99</span> (&micro;s)</div></div>
+    <div class="kpi ${cls}"><div class="val">${r.p999_us.toFixed(1)}</div><div class="lbl"><span class="tip" data-tip="99.9th percentile. Only 1 in 1000 iterations exceeded this.">p99.9</span> (&micro;s)</div></div>
+    <div class="kpi ${cls}"><div class="val">${r.max_us.toFixed(1)}</div><div class="lbl"><span class="tip" data-tip="The single worst-case latency observed in this run.">Max</span> (&micro;s)</div></div>
+    <div class="kpi ${cls}"><div class="val">${r.stddev_us.toFixed(2)}</div><div class="lbl"><span class="tip" data-tip="Standard deviation of all samples. This IS the jitter metric — lower = more deterministic.">Jitter</span> (&micro;s)</div></div>
+  `;
+}
+
+/* ── Latency time-series chart ── */
+function updateLatencyChart(r, profile) {
+  const sec = document.getElementById('latency-section');
+  sec.style.display = 'block';
+  const ctx = document.getElementById('latencyChart');
+  const ts = r.timeseries || r.samples;
+  const labels = ts.map((_,i) => i+1);
+  const color = profile === 'baseline' ? 'rgba(0,67,206,' : 'rgba(25,128,56,';
+  const dataset = {
+    label: profile,
+    data: ts,
+    borderColor: color+'0.8)',
+    backgroundColor: color+'0.08)',
+    borderWidth: 1.2,
+    pointRadius: 0,
+    fill: true,
+    tension: 0.1
+  };
+  if (latencyChart) {
+    const idx = latencyChart.data.datasets.findIndex(d => d.label === profile);
+    if (idx >= 0) latencyChart.data.datasets[idx] = dataset;
+    else latencyChart.data.datasets.push(dataset);
+    if (labels.length > latencyChart.data.labels.length) latencyChart.data.labels = labels;
+    latencyChart.update();
+  } else {
+    latencyChart = new Chart(ctx, {
+      type: 'line',
+      data: {labels, datasets: [dataset]},
+      options: {
+        responsive: true,
+        animation: {duration: 400},
+        plugins: {legend: {position: 'top', labels:{font:{size:11}}}},
+        scales: {
+          x: {display: true, title: {display: true, text: 'Iteration #', font:{size:11}}},
+          y: {display: true, title: {display: true, text: 'Latency (µs)', font:{size:11}}, beginAtZero: true}
+        }
+      }
+    });
+  }
+}
+
+/* ── Jitter distribution chart (sorted) ── */
+function updateJitterChart(r, profile) {
+  const sec = document.getElementById('jitter-section');
+  sec.style.display = 'block';
+  const ctx = document.getElementById('jitterChart');
+  const sorted = [...r.samples].sort((a,b) => a-b);
+  const labels = sorted.map((_,i) => i);
+  const color = profile === 'baseline' ? 'rgba(0,67,206,' : 'rgba(25,128,56,';
+  const dataset = {
+    label: profile,
+    data: sorted,
+    borderColor: color+'0.8)',
+    backgroundColor: color+'0.08)',
+    borderWidth: 1.2,
+    pointRadius: 0,
+    fill: true,
+  };
+  if (jitterChart) {
+    const idx = jitterChart.data.datasets.findIndex(d => d.label === profile);
+    if (idx >= 0) jitterChart.data.datasets[idx] = dataset;
+    else jitterChart.data.datasets.push(dataset);
+    if (labels.length > jitterChart.data.labels.length) jitterChart.data.labels = labels;
+    jitterChart.update();
+  } else {
+    jitterChart = new Chart(ctx, {
+      type: 'line',
+      data: {labels, datasets: [dataset]},
+      options: {
+        responsive: true,
+        animation: {duration: 400},
+        plugins: {legend: {position: 'top', labels:{font:{size:11}}}},
+        scales: {
+          x: {display: true, title: {display: true, text: 'Sample (sorted lowest → highest)', font:{size:11}}},
+          y: {display: true, title: {display: true, text: 'Latency (µs)', font:{size:11}}, beginAtZero: true}
+        }
+      }
+    });
+  }
+}
+
+/* ── History table ── */
+function updateHistory(run) {
+  const body = document.getElementById('history-body');
+  if (body.querySelector('.empty')) body.innerHTML = '';
+  const r = run.results;
+  const tag = run.profile === 'baseline' ? 'tag-baseline' : 'tag-tuned';
+  const ts = new Date(run.timestamp).toLocaleTimeString();
+  body.insertAdjacentHTML('afterbegin', `<tr>
+    <td>${run.id}</td>
+    <td><span class="tag ${tag}">${run.profile}</span></td>
+    <td>${ts}</td>
+    <td>${r.avg_us.toFixed(1)}</td>
+    <td>${r.p99_us.toFixed(1)}</td>
+    <td>${r.max_us.toFixed(1)}</td>
+    <td>${r.stddev_us.toFixed(2)}</td>
+  </tr>`);
+}
+
+/* ── Comparison table ── */
+function updateComparison() {
+  if (!lastBaseline || !lastTuned) return;
+  const sec = document.getElementById('compare-section');
+  sec.style.display = 'block';
+  const tbody = sec.querySelector('tbody');
+  const metrics = [
+    ['Avg', 'avg_us', 'Arithmetic mean of all wake-up latency samples.'],
+    ['p50', 'p50_us', 'Median latency — 50% of iterations were at or below this.'],
+    ['p99', 'p99_us', '99th percentile — only 1% exceeded this.'],
+    ['p99.9', 'p999_us', '99.9th percentile — only 0.1% exceeded this.'],
+    ['Max', 'max_us', 'Worst single sample in the run.'],
+    ['Jitter (StdDev)', 'stddev_us', 'Standard deviation — the primary jitter metric.']
+  ];
+  tbody.innerHTML = metrics.map(([label, key, tip]) => {
+    const b = lastBaseline[key], t = lastTuned[key];
+    const pct = b > 0 ? (((b - t) / b) * 100).toFixed(1) : 'N/A';
+    const color = t <= b ? 'color:var(--green)' : 'color:var(--accent)';
+    return `<tr><td><span class="tip" data-tip="${tip}">${label}</span></td><td>${b.toFixed(2)} &micro;s</td><td>${t.toFixed(2)} &micro;s</td><td style="${color}">${pct}%</td></tr>`;
+  }).join('');
+}
+</script>
+</body>
+</html>
